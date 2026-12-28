@@ -1,5 +1,6 @@
 package com.music.bitchord.island
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -10,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -22,6 +24,7 @@ import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
@@ -41,10 +44,11 @@ import java.util.concurrent.Executors
  * Self-contained floating Dynamic Island overlay drawn directly by BitChord via
  * SYSTEM_ALERT_WINDOW (no separate bridge app, no duplicate media notification).
  *
- * - Collapsed: circular album art + camera punch-hole gap + single song-accent waveform.
- * - Expanded: artwork, title/artist, live waveform, seek bar, mature vector controls
- *   (Star, Prev, Play/Pause, Next, Audio Output) + compact corner chevron for Next Play.
- * - Next Play: folded by default; unfolds into a 4-item upcoming queue thumbnail strip.
+ * Polished alignment & touch handling:
+ * - Reads actual DisplayCutout bounds at runtime so the pill wraps symmetrically
+ *   around the camera punch-hole with exact status-bar centering.
+ * - Uses FLAG_WATCH_OUTSIDE_TOUCH when expanded so tapping anywhere outside collapses cleanly.
+ * - Syncs WindowManager layout flags on every expand/collapse so touch targets stay exact.
  */
 class DynamicIslandOverlay(
     private val context: Context,
@@ -59,8 +63,10 @@ class DynamicIslandOverlay(
     private val io = Executors.newSingleThreadExecutor()
 
     private var rootContainer: FrameLayout? = null
+    private var wmLayoutParams: WindowManager.LayoutParams? = null
     private var pillCard: LinearLayout? = null
     private var collapsedRow: LinearLayout? = null
+    private var cutoutSpacer: View? = null
     private var expandedCol: LinearLayout? = null
     private var queueStrip: LinearLayout? = null
 
@@ -163,27 +169,78 @@ class DynamicIslandOverlay(
     private fun roundBg(radiusDp: Int): GradientDrawable = GradientDrawable().apply {
         setColor(Color.BLACK)
         cornerRadius = dp(radiusDp).toFloat()
-        setStroke(dp(1), 0x1FFFFFFF)
+        setStroke((context.resources.displayMetrics.density * 0.75f).toInt().coerceAtLeast(1), 0x26FFFFFF)
     }
 
+    /**
+     * Reads the exact physical display cutout bounds when available so the pill
+     * aligns vertically and horizontally around the camera punch-hole.
+     * Returns Pair(topYpx, cutoutSpacerWidthPx).
+     */
+    private fun measureCutoutMetrics(): Pair<Int, Int> {
+        val fallbackHeight = dp(31)
+        val fallbackSpacer = dp(38)
+        val statusBarH = run {
+            val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(38)
+        }
+        val cutoutRect: Rect? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val bounds = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRectTop
+                if (bounds != null && !bounds.isEmpty) bounds else null
+            }.getOrNull()
+        } else {
+            null
+        }
+        val pillH = fallbackHeight
+        val centerY = if (cutoutRect != null) {
+            // Cutout rect starts at 0 and includes top margin down past the lens; center slightly below mid.
+            (cutoutRect.top + cutoutRect.bottom) / 2 + dp(3)
+        } else {
+            statusBarH / 2
+        }
+        val topY = (centerY - pillH / 2).coerceAtLeast(dp(4))
+        val spacerW = if (cutoutRect != null) {
+            (cutoutRect.width() + dp(10)).coerceIn(dp(36), dp(52))
+        } else {
+            fallbackSpacer
+        }
+        return topY to spacerW
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun ensureAttached() {
         if (attached || !canOverlay()) return
-        val container = FrameLayout(context)
+        val (collapsedTopY, spacerW) = measureCutoutMetrics()
+
+        val container = FrameLayout(context).apply {
+            setOnTouchListener { _, event ->
+                if (expanded && event.action == MotionEvent.ACTION_OUTSIDE) {
+                    collapse()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = roundBg(999)
-            elevation = dp(10).toFloat()
+            elevation = dp(8).toFloat()
             clipChildren = true
             clipToPadding = true
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            isFocusable = false
+            setPadding(dp(6), dp(4), dp(7), dp(4))
             setOnClickListener { toggleExpanded() }
         }
 
-        // --- COLLAPSED PILL ---
+        // --- COLLAPSED PILL (tight, centered directly on camera punch-hole) ---
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(23)
         }
         val mArt = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -195,13 +252,13 @@ class DynamicIslandOverlay(
             }
             clipToOutline = true
         }
-        col.addView(mArt, LinearLayout.LayoutParams(dp(22), dp(22)))
+        col.addView(mArt, LinearLayout.LayoutParams(dp(21), dp(21)))
 
-        // Punch-hole camera breathing space
-        col.addView(View(context), LinearLayout.LayoutParams(dp(72), dp(1)))
+        val spacer = View(context)
+        col.addView(spacer, LinearLayout.LayoutParams(spacerW, dp(1)))
 
         val mWave = WaveformView(context)
-        col.addView(mWave, LinearLayout.LayoutParams(dp(22), dp(14)))
+        col.addView(mWave, LinearLayout.LayoutParams(dp(21), dp(14)))
         card.addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // --- EXPANDED CARD ---
@@ -234,6 +291,10 @@ class DynamicIslandOverlay(
         val metaCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
+            setOnClickListener {
+                collapse()
+                onOpenApp()
+            }
         }
         val tvTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
@@ -308,7 +369,7 @@ class DynamicIslandOverlay(
         val ctrlRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(4), dp(0), dp(2))
+            setPadding(dp(2), dp(4), 0, dp(2))
         }
         val bStar = iconButton(R.drawable.island_ic_star_outline, 34) {
             onToggleLike()
@@ -351,13 +412,14 @@ class DynamicIslandOverlay(
         }
         exp.addView(qStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        card.addView(exp, LinearLayout.LayoutParams(dp(316), LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(exp, LinearLayout.LayoutParams(dp(320), LinearLayout.LayoutParams.WRAP_CONTENT))
 
+        // No redundant topMargin — vertical position comes exclusively from wmLp.y!
         val cardLp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-        ).apply { topMargin = dp(6) }
+        )
         container.addView(card, cardLp)
 
         val wmLp = WindowManager.LayoutParams(
@@ -368,12 +430,11 @@ class DynamicIslandOverlay(
             else
                 @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(6)
+            y = collapsedTopY
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -384,8 +445,10 @@ class DynamicIslandOverlay(
             wm.addView(container, wmLp)
             attached = true
             rootContainer = container
+            wmLayoutParams = wmLp
             pillCard = card
             collapsedRow = col
+            cutoutSpacer = spacer
             expandedCol = exp
             queueStrip = qStrip
             miniArt = mArt
@@ -403,6 +466,17 @@ class DynamicIslandOverlay(
         }
     }
 
+    private fun applyWindowMode(isExpanded: Boolean) {
+        val root = rootContainer ?: return
+        val lp = wmLayoutParams ?: return
+        val (collapsedTopY, _) = measureCutoutMetrics()
+        lp.y = if (isExpanded) dp(8) else collapsedTopY
+        lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            (if (isExpanded) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0)
+        runCatching { wm.updateViewLayout(root, lp) }
+    }
+
     private fun iconButton(resId: Int, sizeDp: Int, onClick: () -> Unit): ImageButton =
         ImageButton(context).apply {
             setImageResource(resId)
@@ -415,7 +489,7 @@ class DynamicIslandOverlay(
     private fun toggleExpanded() {
         val root = rootContainer ?: return
         val card = pillCard ?: return
-        TransitionManager.beginDelayedTransition(root, AutoTransition().apply { duration = 220L })
+        TransitionManager.beginDelayedTransition(root, AutoTransition().apply { duration = 200L })
         expanded = !expanded
         if (expanded) {
             card.background = roundBg(26)
@@ -426,6 +500,7 @@ class DynamicIslandOverlay(
         } else {
             collapseInternal(card)
         }
+        applyWindowMode(expanded)
     }
 
     private fun collapse() {
@@ -433,6 +508,7 @@ class DynamicIslandOverlay(
         if (!expanded) return
         expanded = false
         collapseInternal(card)
+        applyWindowMode(false)
     }
 
     private fun collapseInternal(card: LinearLayout) {
@@ -440,22 +516,23 @@ class DynamicIslandOverlay(
         btnChevron?.rotation = 0f
         queueStrip?.visibility = View.GONE
         card.background = roundBg(999)
-        card.setPadding(dp(10), dp(6), dp(10), dp(6))
+        card.setPadding(dp(6), dp(4), dp(7), dp(4))
         expandedCol?.visibility = View.GONE
         collapsedRow?.visibility = View.VISIBLE
     }
 
     private fun toggleQueue() {
         val root = rootContainer ?: return
-        TransitionManager.beginDelayedTransition(root, AutoTransition().apply { duration = 200L })
+        TransitionManager.beginDelayedTransition(root, AutoTransition().apply { duration = 180L })
         queueExpanded = !queueExpanded
-        btnChevron?.animate()?.rotation(if (queueExpanded) 180f else 0f)?.setDuration(200L)?.start()
+        btnChevron?.animate()?.rotation(if (queueExpanded) 180f else 0f)?.setDuration(180L)?.start()
         if (queueExpanded) {
             populateNextPlay()
             queueStrip?.visibility = View.VISIBLE
         } else {
             queueStrip?.visibility = View.GONE
         }
+        applyWindowMode(true)
     }
 
     private fun openOutputSwitcher() {
@@ -605,6 +682,7 @@ class DynamicIslandOverlay(
         val v = rootContainer ?: return
         runCatching { wm.removeView(v) }
         rootContainer = null
+        wmLayoutParams = null
         pillCard = null
         attached = false
     }
