@@ -69,40 +69,53 @@ jobs:
         if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
         run: |
           touch local.properties
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > bitchord-release.jks
-            {
-              echo "storeFile=bitchord-release.jks"
-              echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}"
-              echo "keyAlias=${{ secrets.KEY_ALIAS }}"
-              echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
-            } > keystore.properties
-          fi
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > bitchord-release.jks
+          {
+            echo "storeFile=bitchord-release.jks"
+            echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}"
+            echo "keyAlias=${{ secrets.KEY_ALIAS }}"
+            echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
+          } > keystore.properties
 
-      - name: Build BitChord Island APK
+      - name: Build slim signed R8 release APK (arm64-v8a)
         if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
         run: |
           chmod +x gradlew
-          if [ -f keystore.properties ]; then
-            ./gradlew assembleProdRelease
-          else
-            ./gradlew :app:assembleProdDebug
-          fi
+          ./gradlew :app:assembleProdRelease
 
-      - name: Collect APK & Version
+      - name: Strip Wear OS APK, zipalign, re-sign & collect APK
         if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
         id: apk
         run: |
           mkdir -p dist
-          if [ -f keystore.properties ]; then
+          # Prefer the arm64-v8a split APK if generated; fall back to universal release APK.
+          SRC=$(ls app/build/outputs/apk/prod/release/*arm64-v8a*.apk 2>/dev/null | head -n 1 || true)
+          if [ -z "$SRC" ]; then
             SRC=$(ls app/build/outputs/apk/prod/release/*.apk | head -n 1)
-          else
-            SRC=$(ls app/build/outputs/apk/prod/debug/*.apk | head -n 1)
           fi
-          VER=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Selected APK: $SRC ($(du -h "$SRC" | cut -f1))"
+
+          # Remove bundled Wear OS companion APK (keeps source untouched for clean upstream sync).
+          WORK=$(mktemp -d)
+          cp "$SRC" "$WORK/orig.apk"
+          zip -d "$WORK/orig.apk" "assets/wear/*" || true
+
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BT/zipalign" -f -p 4 "$WORK/orig.apk" "$WORK/aligned.apk"
+
+          VER=$(grep -Eo 'bitchordVersionName["'"'"']?\s*=\s*["'"'"'][^"'"'"']+["'"'"']' build.gradle.kts | head -n 1 | sed -E 's/.*["'"'"']([^"'"'"']+)["'"'"']/\1/')
+          if [ -z "$VER" ]; then VER="1.12"; fi
           TAG="v${VER}-island.${{ github.run_number }}"
-          OUT="dist/BitChord-${TAG}.apk"
-          cp "$SRC" "$OUT"
+          OUT="dist/BitChord-${TAG}_arm64-v8a.apk"
+
+          "$BT/apksigner" sign \
+            --ks bitchord-release.jks \
+            --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
+            --out "$OUT" "$WORK/aligned.apk"
+
+          echo "Final slim APK: $OUT ($(du -h "$OUT" | cut -f1))"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk=$OUT" >> "$GITHUB_OUTPUT"
 
@@ -113,6 +126,6 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           name: BitChord Island ${{ steps.apk.outputs.tag }}
           body: |
-            Automated build of `AsifXdroid/BitChord` (synced with `TeamBitChord/BitChord` + compact Dynamic Island overlay).
-            In-app updates check this repository automatically.
+            Slim **arm64-v8a** signed **R8 release** build of `AsifXdroid/BitChord` (synced with `TeamBitChord/BitChord` + compact Dynamic Island overlay).
+            Bundled Wear OS companion APK stripped to save space; AI karaoke kept enabled.
           files: ${{ steps.apk.outputs.apk }}
