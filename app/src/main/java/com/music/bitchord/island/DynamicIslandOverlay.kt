@@ -169,21 +169,17 @@ class DynamicIslandOverlay(
     private fun roundBg(radiusDp: Int): GradientDrawable = GradientDrawable().apply {
         setColor(Color.BLACK)
         cornerRadius = dp(radiusDp).toFloat()
-        setStroke((context.resources.displayMetrics.density * 0.75f).toInt().coerceAtLeast(1), 0x26FFFFFF)
+        // Pure #000000 with no border stroke, matching Vivo Origin Island.
     }
 
     /**
-     * Reads the exact physical display cutout bounds when available so the pill
-     * aligns vertically and horizontally around the camera punch-hole.
-     * Returns Pair(topYpx, cutoutSpacerWidthPx).
+     * Exact pixel-matched geometry for Vivo T3 Pro Origin Island (1080×2392, 440 dpi):
+     * - Native vertical center sits at ~64.5 px (y=[18, 111]), wrapping the camera cutout.
+     * - Keeps horizontal width inside the safe gap before the right-side Alarm Clock icon
+     *   because third-party overlays cannot hide SystemUI's status icons.
      */
     private fun measureCutoutMetrics(): Pair<Int, Int> {
-        val fallbackHeight = dp(31)
-        val fallbackSpacer = dp(38)
-        val statusBarH = run {
-            val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-            if (resId > 0) context.resources.getDimensionPixelSize(resId) else dp(38)
-        }
+        val pillH = dp(33) // ~91 px
         val cutoutRect: Rect? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
                 val bounds = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRectTop
@@ -192,19 +188,15 @@ class DynamicIslandOverlay(
         } else {
             null
         }
-        val pillH = fallbackHeight
         val centerY = if (cutoutRect != null) {
-            // Cutout rect starts at 0 and includes top margin down past the lens; center slightly below mid.
-            (cutoutRect.top + cutoutRect.bottom) / 2 + dp(3)
+            // Cutout Rect(502, 0 - 578, 103) -> native pill centerY is ~64.5 px (~62% of bottom)
+            (cutoutRect.bottom * 0.625f).toInt()
         } else {
-            statusBarH / 2
+            dp(23)
         }
-        val topY = (centerY - pillH / 2).coerceAtLeast(dp(4))
-        val spacerW = if (cutoutRect != null) {
-            (cutoutRect.width() + dp(10)).coerceIn(dp(36), dp(52))
-        } else {
-            fallbackSpacer
-        }
+        val topY = (centerY - pillH / 2).coerceAtLeast(dp(5))
+        // Keep total pill width ~100 dp (275 px) so it clears the right-side alarm clock icon.
+        val spacerW = dp(38)
         return topY to spacerW
     }
 
@@ -247,12 +239,13 @@ class DynamicIslandOverlay(
             setBackgroundColor(0xFF222222.toInt())
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
+                    // Rounded square art matching Vivo Origin Island (spotify_real_collapsed.png)
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(6).toFloat())
                 }
             }
             clipToOutline = true
         }
-        col.addView(mArt, LinearLayout.LayoutParams(dp(21), dp(21)))
+        col.addView(mArt, LinearLayout.LayoutParams(dp(20), dp(20)))
 
         val spacer = View(context)
         col.addView(spacer, LinearLayout.LayoutParams(spacerW, dp(1)))
@@ -412,7 +405,8 @@ class DynamicIslandOverlay(
         }
         exp.addView(qStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        card.addView(exp, LinearLayout.LayoutParams(dp(320), LinearLayout.LayoutParams.WRAP_CONTENT))
+        val expandedWidthPx = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(dp(316), dp(390))
+        card.addView(exp, LinearLayout.LayoutParams(expandedWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // No redundant topMargin — vertical position comes exclusively from wmLp.y!
         val cardLp = FrameLayout.LayoutParams(
@@ -470,7 +464,7 @@ class DynamicIslandOverlay(
         val root = rootContainer ?: return
         val lp = wmLayoutParams ?: return
         val (collapsedTopY, _) = measureCutoutMetrics()
-        lp.y = if (isExpanded) dp(8) else collapsedTopY
+        lp.y = if (isExpanded) dp(7) else collapsedTopY
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             (if (isExpanded) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0)
@@ -492,8 +486,8 @@ class DynamicIslandOverlay(
         TransitionManager.beginDelayedTransition(root, AutoTransition().apply { duration = 200L })
         expanded = !expanded
         if (expanded) {
-            card.background = roundBg(26)
-            card.setPadding(dp(14), dp(14), dp(14), dp(12))
+            card.background = roundBg(30)
+            card.setPadding(dp(18), dp(16), dp(18), dp(14))
             collapsedRow?.visibility = View.GONE
             expandedCol?.visibility = View.VISIBLE
             populateNextPlay()
