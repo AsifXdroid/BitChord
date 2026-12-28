@@ -1,0 +1,118 @@
+name: Sync Upstream & Build Island APK
+
+on:
+  schedule:
+    # Check upstream TeamBitChord/BitChord daily at 03:00 UTC.
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync upstream TeamBitChord/BitChord (on schedule / manual)
+        if: github.event_name != 'push'
+        id: sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/TeamBitChord/BitChord.git || true
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream/main"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          else
+            if git merge --no-edit upstream/main; then
+              git push origin HEAD:main
+              echo "updated=true" >> "$GITHUB_OUTPUT"
+            else
+              git merge --abort || true
+              echo "conflict=true" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
+
+      - name: Open issue on merge conflict
+        if: failure() && steps.sync.outputs.conflict == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: 'Upstream sync conflict with TeamBitChord/BitChord',
+              body: 'Automatic merge of `TeamBitChord/BitChord:main` hit a conflict. Please resolve manually and push to `main`.'
+            });
+
+      - name: Set up JDK 17
+        if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Prepare signing keystore (consistent across updates)
+        if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
+        run: |
+          touch local.properties
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > bitchord-release.jks
+            {
+              echo "storeFile=bitchord-release.jks"
+              echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}"
+              echo "keyAlias=${{ secrets.KEY_ALIAS }}"
+              echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
+            } > keystore.properties
+          fi
+
+      - name: Build BitChord Island APK
+        if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
+        run: |
+          chmod +x gradlew
+          if [ -f keystore.properties ]; then
+            ./gradlew assembleProdRelease
+          else
+            ./gradlew :app:assembleProdDebug
+          fi
+
+      - name: Collect APK & Version
+        if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
+        id: apk
+        run: |
+          mkdir -p dist
+          if [ -f keystore.properties ]; then
+            SRC=$(ls app/build/outputs/apk/prod/release/*.apk | head -n 1)
+          else
+            SRC=$(ls app/build/outputs/apk/prod/debug/*.apk | head -n 1)
+          fi
+          VER=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VER}-island.${{ github.run_number }}"
+          OUT="dist/BitChord-${TAG}.apk"
+          cp "$SRC" "$OUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release (for in-app updater)
+        if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk.outputs.tag }}
+          name: BitChord Island ${{ steps.apk.outputs.tag }}
+          body: |
+            Automated build of `AsifXdroid/BitChord` (synced with `TeamBitChord/BitChord` + compact Dynamic Island overlay).
+            In-app updates check this repository automatically.
+          files: ${{ steps.apk.outputs.apk }}

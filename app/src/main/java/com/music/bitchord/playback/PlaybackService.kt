@@ -353,6 +353,7 @@ private fun Song.canStartStation(): Boolean =
 class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
+    private var dynamicIslandOverlay: com.music.bitchord.island.DynamicIslandOverlay? = null
     /** Stable identity exposed to every MediaController; delegates change on handoff. */
     private var sessionFacade: StableSessionPlayer? = null
     private val searchRanked = ConcurrentHashMap<String, List<SearchResult>>()
@@ -1857,6 +1858,24 @@ class PlaybackService : MediaLibraryService() {
         }
 
         bluetoothTracker.start()
+        dynamicIslandOverlay = com.music.bitchord.island.DynamicIslandOverlay(
+            context = this,
+            playerProvider = { player },
+            isLikedProvider = { id ->
+                id != null && LikeState.overrides.value[id] == LikeStatus.LIKE
+            },
+            onToggleLike = {
+                val id = player?.currentMediaItem?.mediaId ?: return@DynamicIslandOverlay
+                toggleFavoriteFromNotification(id)
+            },
+            onOpenApp = {
+                packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    startActivity(intent)
+                }
+            },
+            enabledProvider = { true },
+        ).also { it.start() }
         scope.launch {
             // A codec change (LDAC 24-bit ↔ SBC) can flip float output on or off,
             // which needs a sink rebuild, not just a route refresh. Any other real
@@ -9684,6 +9703,8 @@ class PlaybackService : MediaLibraryService() {
 
 
     override fun onDestroy() {
+        dynamicIslandOverlay?.stop()
+        dynamicIslandOverlay = null
         runCatching { unregisterReceiver(carConnectionReceiver) }
         runCatching { unregisterReceiver(screenStateReceiver) }
         crossfade?.cancelAutoMixVisual()
