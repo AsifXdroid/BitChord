@@ -146,10 +146,29 @@ android {
             dimension = "env"
             applicationId = "com.dev.bitchord"
             resValue("string", "app_name", "BitChord Dev")
+            // Not an allowlisted Vivo source, so the promoted-notification
+            // island is the only island this flavor can get.
+            buildConfigField("Boolean", "IS_NATIVE_ISLAND_PROMOTED", "true")
         }
         create("prod") {
             dimension = "env"
             // Matches defaultConfig — this is the package already shipped/installed.
+            buildConfigField("Boolean", "IS_NATIVE_ISLAND_PROMOTED", "true")
+        }
+        // The Spotify wrapper: installs as com.spotify.music so Vivo's
+        // musicwidgetmix bridge (which maps supported players to Origin Island
+        // by package name alone — no signature check) treats BitChord as the
+        // allowlisted "103" source and draws its native island card, controls
+        // and expanded view from BitChord's own MediaSession. Requires the real
+        // Spotify to be uninstalled: one package name, one app.
+        create("spotify") {
+            dimension = "env"
+            applicationId = "com.spotify.music"
+            resValue("string", "app_name", "Spotify")
+            // Vivo's own musicwidgetmix bridge draws the native Origin Island
+            // card for the allowlisted com.spotify.music source — the promoted
+            // notification would be a second, conflicting island, so it is off.
+            buildConfigField("Boolean", "IS_NATIVE_ISLAND_PROMOTED", "false")
         }
     }
 

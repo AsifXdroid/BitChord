@@ -1858,16 +1858,23 @@ class PlaybackService : MediaLibraryService() {
         }
 
         bluetoothTracker.start()
-        nativeIslandNotifier = com.music.bitchord.island.NativeIslandNotifier(
-            context = this,
-            playerProvider = { player },
-            onOpenApp = {
-                packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    startActivity(intent)
-                }
-            },
-        ).also { it.start() }
+        // The promoted-notification island is only for flavors that cannot get
+        // Vivo's native island: the spotify wrapper installs as the allowlisted
+        // com.spotify.music source, so musicwidgetmix draws the real Origin
+        // Island card from this session and a promoted notification would be a
+        // second, conflicting capsule. See IS_NATIVE_ISLAND_PROMOTED per flavor.
+        if (com.music.bitchord.BuildConfig.IS_NATIVE_ISLAND_PROMOTED) {
+            nativeIslandNotifier = com.music.bitchord.island.NativeIslandNotifier(
+                context = this,
+                playerProvider = { player },
+                onOpenApp = {
+                    packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        startActivity(intent)
+                    }
+                },
+            ).also { it.start() }
+        }
         scope.launch {
             // A codec change (LDAC 24-bit ↔ SBC) can flip float output on or off,
             // which needs a sink rebuild, not just a route refresh. Any other real
@@ -10516,12 +10523,26 @@ class PlaybackService : MediaLibraryService() {
 
         override fun getMediaMetadata(): MediaMetadata {
             val base = wrappedPlayer.mediaMetadata
+            // Vivo Origin Island artwork: when this app is the allowlisted
+            // com.spotify.music source, musicwidgetmix's Spotify adapter reads
+            // the cover URL from this extra (it never looks at the standard
+            // artwork keys for the island card). Media3 copies custom string
+            // extras through to MediaMetadataCompat, so the extra survives the
+            // session bridge and Glide on the other side loads it.
+            val withSpotifyArt = if (base.artworkUri != null) {
+                val extras = Bundle()
+                base.extras?.let { extras.putAll(it) }
+                extras.putString("com.spotify.music.extra.ART_HTTPS_URI", base.artworkUri.toString())
+                base.buildUpon().setExtras(extras).build()
+            } else {
+                base
+            }
             // Nothing queued, nothing to caption: the last track's line stays with it.
             val subtitle = getSubtitle()?.takeIf { wrappedPlayer.currentMediaItem != null }
             return if (!subtitle.isNullOrBlank()) {
-                base.buildUpon().setSubtitle(subtitle).build()
+                withSpotifyArt.buildUpon().setSubtitle(subtitle).build()
             } else {
-                base
+                withSpotifyArt
             }
         }
 

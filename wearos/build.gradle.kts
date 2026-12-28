@@ -60,6 +60,13 @@ android {
             dimension = "env"
             resValue("string", "app_name", "BitChord")
         }
+        // Mirrors the app's spotify flavor so the wear bundle task resolves for
+        // the Spotify wrapper variant too.
+        create("spotify") {
+            dimension = "env"
+            applicationId = "com.spotify.music"
+            resValue("string", "app_name", "Spotify")
+        }
     }
 
     signingConfigs {

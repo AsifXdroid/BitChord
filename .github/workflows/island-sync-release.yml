@@ -77,11 +77,11 @@ jobs:
             echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
           } > keystore.properties
 
-      - name: Build slim signed R8 release APK (arm64-v8a)
+      - name: Build slim signed R8 release APK (spotify wrapper, arm64-v8a)
         if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleProdRelease
+          ./gradlew :app:assembleSpotifyRelease -Pbitchord.bundleWear=false
 
       - name: Strip Wear OS APK, zipalign, re-sign & collect APK
         if: github.event_name == 'push' || steps.sync.outputs.updated == 'true'
@@ -89,9 +89,9 @@ jobs:
         run: |
           mkdir -p dist
           # Prefer the arm64-v8a split APK if generated; fall back to universal release APK.
-          SRC=$(ls app/build/outputs/apk/prod/release/*arm64-v8a*.apk 2>/dev/null | head -n 1 || true)
+          SRC=$(ls app/build/outputs/apk/spotify/release/*arm64-v8a*.apk 2>/dev/null | head -n 1 || true)
           if [ -z "$SRC" ]; then
-            SRC=$(ls app/build/outputs/apk/prod/release/*.apk | head -n 1)
+            SRC=$(ls app/build/outputs/apk/spotify/release/*.apk | head -n 1)
           fi
           echo "Selected APK: $SRC ($(du -h "$SRC" | cut -f1))"
 
@@ -116,6 +116,16 @@ jobs:
             --out "$OUT" "$WORK/aligned.apk"
 
           echo "Final slim APK: $OUT ($(du -h "$OUT" | cut -f1))"
+
+          # The in-app updater only installs an APK whose package matches the
+          # installed wrapper (com.spotify.music). Fail the release if the
+          # spotify flavor ever stops producing that package id.
+          PKG=$("$BT/aapt2" dump badging "$OUT" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          if [ "$PKG" != "com.spotify.music" ]; then
+            echo "Expected package com.spotify.music, got '$PKG'" >&2
+            exit 1
+          fi
+          echo "Verified package: $PKG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk=$OUT" >> "$GITHUB_OUTPUT"
 
@@ -126,6 +136,7 @@ jobs:
           tag_name: ${{ steps.apk.outputs.tag }}
           name: BitChord Island ${{ steps.apk.outputs.tag }}
           body: |
-            Slim **arm64-v8a** signed **R8 release** build of `AsifXdroid/BitChord` (synced with `TeamBitChord/BitChord` + compact Dynamic Island overlay).
+            Slim **arm64-v8a** signed **R8 release** build of `AsifXdroid/BitChord` (synced with `TeamBitChord/BitChord`).
+            Spotify wrapper (`com.spotify.music`): Vivo OriginOS draws its native Origin Island music card from BitChord's MediaSession; the promoted-notification island is disabled to avoid a duplicate island.
             Bundled Wear OS companion APK stripped to save space; AI karaoke kept enabled.
           files: ${{ steps.apk.outputs.apk }}
