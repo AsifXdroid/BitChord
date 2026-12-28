@@ -381,9 +381,6 @@ class DynamicIslandOverlay(
         val bOut = iconButton(R.drawable.island_ic_output, 32) {
             openOutputSwitcher()
         }
-        val bChev = iconButton(R.drawable.island_ic_chevron, 28) {
-            toggleQueue()
-        }
 
         ctrlRow.addView(bStar)
         ctrlRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
@@ -394,16 +391,10 @@ class DynamicIslandOverlay(
         ctrlRow.addView(bNext)
         ctrlRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         ctrlRow.addView(bOut)
-        ctrlRow.addView(bChev)
         exp.addView(ctrlRow)
 
-        // Row 4: Folded-by-default compact 4-track Next Play strip (no header bar)
-        val qStrip = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        exp.addView(qStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val qStrip = LinearLayout(context).apply { visibility = View.GONE }
+        btnChevron = null
 
         val expandedWidthPx = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(dp(316), dp(390))
         card.addView(exp, LinearLayout.LayoutParams(expandedWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -456,7 +447,6 @@ class DynamicIslandOverlay(
             seekBar = sb
             btnStar = bStar
             btnPlayPause = bPlay
-            btnChevron = bChev
         }
     }
 
@@ -490,7 +480,6 @@ class DynamicIslandOverlay(
             card.setPadding(dp(18), dp(16), dp(18), dp(14))
             collapsedRow?.visibility = View.GONE
             expandedCol?.visibility = View.VISIBLE
-            populateNextPlay()
         } else {
             collapseInternal(card)
         }
